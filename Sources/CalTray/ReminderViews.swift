@@ -24,6 +24,7 @@ struct ReminderRow: View {
                     }
                 }
                 .frame(width: 15, height: 15)
+                .contentShape(Circle())
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
             }
             .buttonStyle(.plain)
