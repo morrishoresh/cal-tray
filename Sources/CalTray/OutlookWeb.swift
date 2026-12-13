@@ -72,7 +72,6 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
         webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
         webView.navigationDelegate = self
         hiddenWindow.contentView = webView
-        hiddenWindow.orderFrontRegardless()
 
         timer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
             guard let self else { return }
