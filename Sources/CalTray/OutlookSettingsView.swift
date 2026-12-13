@@ -6,6 +6,7 @@ struct OutlookSettingsView: View {
     @ObservedObject var outlook: OutlookCalendar
     @ObservedObject var web: OutlookWeb
     let onDone: () -> Void
+    @AppStorage(SSOKeychain.itemNameKey) private var ssoItemName = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -81,7 +82,20 @@ struct OutlookSettingsView: View {
                     Button("Disconnect", role: .destructive) { web.disconnect() }
                 }
             }
+            field("Keychain item for the SSO password", text: $ssoItemName, prompt: "Item name")
+            Text(ssoItemStatus)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var ssoItemStatus: String {
+        guard SSOKeychain.itemName != nil else {
+            return "Name a Keychain item to save the password you sign in with. When the session expires, CalTray then signs in again with it."
+        }
+        if let account = SSOKeychain.account() { return "Signs in again automatically as \(account)." }
+        return "No item with this name yet: it is created at the next sign-in."
     }
 
     private var webStatus: String {

@@ -1,9 +1,13 @@
 import AppKit
 import SwiftUI
 import WebKit
+import os
+
+private let log = Logger(subsystem: "com.morrishoresh.CalTray", category: "OutlookWeb")
 
 /// Outlook calendar read from Outlook on the web in CalTray's own web view, signed in by the user
-/// (password and MFA) in a CalTray window. In the background the web view opens the month views CalTray
+/// (password and MFA) in a CalTray window. The password entered there is saved in the Keychain item named in
+/// settings (SSOKeychain); when the session expires, CalTray signs in again with it in the background. In the background the web view opens the month views CalTray
 /// needs; a script injected into the page captures the calendar responses Outlook on the web loads for them.
 /// Unofficial: depends on Outlook on the web's internal response format.
 final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandler, NSWindowDelegate {
@@ -32,6 +36,17 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
     private var settleWork: DispatchWorkItem?
     private var timeoutWork: DispatchWorkItem?
     private var loginCheckWork: DispatchWorkItem?
+    /// Set while the web view reloads Outlook on the web to let single sign-on renew the session.
+    private var recovering = false
+    private var recoverWork: DispatchWorkItem?
+    private var lastRecoveryAttempt = Date.distantPast
+    /// SSO credentials for the sign-in in progress in the background; nil when there are none to use.
+    private var autofill: SSOKeychain.Credentials?
+    private var autofillPasswordSent = false
+    /// The saved password Microsoft last rejected; not filled again until another one is saved.
+    private var rejectedPassword: String?
+    /// User name and password entered in the sign-in window, saved once the sign-in completes.
+    private var enteredLogin: SSOKeychain.Credentials?
     private var timer: Timer?
     private let captureDirectory: URL
     private var captureCount = 0
@@ -52,13 +67,17 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
         let script = WKUserScript(source: Self.captureScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         configuration.userContentController.addUserScript(script)
         configuration.userContentController.add(self, name: "owa")
+        configuration.userContentController.add(self, contentWorld: .defaultClient, name: "calTrayLogin")
         webView = WKWebView(frame: hiddenWindow.contentLayoutRect, configuration: configuration)
         webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
         webView.navigationDelegate = self
         hiddenWindow.contentView = webView
         hiddenWindow.orderFrontRegardless()
 
-        timer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in self?.refresh() }
+        timer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if state == .needsSignIn { recoverSession() } else { refresh() }
+        }
     }
 
     var isConnected: Bool { state == .connected || state == .needsSignIn }
@@ -92,8 +111,16 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
 
     func signIn() {
         cancelLoads()
-        state = .signingIn
+        cancelRecovery()
         status = nil
+        presentSignInWindow()
+        webView.load(URLRequest(url: Self.home))
+    }
+
+    /// Shows the web view, at the page it is on, in the sign-in window.
+    private func presentSignInWindow() {
+        state = .signingIn
+        enteredLogin = nil
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 760),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Sign in to Outlook – CalTray"
@@ -104,10 +131,15 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
         signInWindow = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        webView.load(URLRequest(url: Self.home))
     }
 
     private func completeSignIn() {
+        if let login = enteredLogin {
+            let saved = SSOKeychain.store(login)
+            log.info("SSO password saved: \(saved)")
+            if saved { rejectedPassword = nil }
+        }
+        enteredLogin = nil
         UserDefaults.standard.set(true, forKey: Self.enabledKey)
         state = .connected
         status = nil
@@ -134,6 +166,7 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
     /// Signs out by clearing CalTray's web data; nothing outside CalTray is touched.
     func disconnect() {
         cancelLoads()
+        cancelRecovery()
         closeSignInWindow()
         UserDefaults.standard.set(false, forKey: Self.enabledKey)
         WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
@@ -149,7 +182,7 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
     // MARK: - Month loads
 
     private func startNext() {
-        guard current == nil, state == .connected, !queue.isEmpty else { return }
+        guard current == nil, state == .connected, !recovering, !queue.isEmpty else { return }
         let month = queue.removeFirst()
         current = (month, 0, [])
         isSyncing = true
@@ -165,6 +198,7 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
         guard let load = current else { return }
         current = nil
         loadedMonths.insert(load.month)
+        log.info("Month \(load.month, privacy: .public) done, captures=\(load.captures) events=\(load.collected.count)")
         if load.captures > 0 {
             let monthEnd = Calendar.current.date(byAdding: .month, value: 1, to: load.month)!
             events = events.filter { !($0.value.start < monthEnd && $0.value.end > load.month) }
@@ -204,6 +238,7 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let url = webView.url
+        log.info("Loaded \(url?.host ?? "-", privacy: .public)\(url?.path ?? "", privacy: .public)")
         if Self.isOutlook(url), url?.path.contains("/calendar") == true || url?.path.contains("/mail") == true {
             loginCheckWork?.cancel()
             if state == .signingIn {
@@ -212,21 +247,166 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
                     guard let self, state == .signingIn, Self.isOutlook(self.webView.url) else { return }
                     completeSignIn()
                 }
+            } else if recovering {
+                // Wait for any further redirect before treating the session as renewed.
+                schedule(&loginCheckWork, after: 3) { [weak self] in
+                    guard let self, recovering, Self.isOutlook(self.webView.url) else { return }
+                    completeRecovery()
+                }
             } else if current != nil {
                 schedule(&settleWork, after: 12) { [weak self] in self?.finishCurrent() }
             }
             return
         }
-        guard state == .connected, url?.absoluteString != "about:blank" else { return }
-        // Not on Outlook: single sign-on may still redirect back; if not, the session has expired.
+        if url?.host?.lowercased() == "login.microsoftonline.com", url?.scheme == "https" {
+            if state == .signingIn { captureEnteredLogin() } else if recovering { fillSignIn() }
+        }
+        guard state == .connected, !recovering, url?.absoluteString != "about:blank" else { return }
+        // Not on Outlook: single sign-on may still redirect back; if not, try to renew the session.
         schedule(&loginCheckWork, after: 10) { [weak self] in
-            guard let self, state == .connected, !Self.isOutlook(self.webView.url) else { return }
+            guard let self, state == .connected, !recovering, !Self.isOutlook(self.webView.url) else { return }
+            recoverSession()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        log.error("Load failed: \(error.localizedDescription, privacy: .public)")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        log.error("Load failed: \(error.localizedDescription, privacy: .public)")
+    }
+
+    /// Reloads Outlook on the web so single sign-on can renew the session without the user.
+    /// Marks the sign-in expired only if Outlook on the web is not reached in time.
+    private func recoverSession() {
+        guard state == .connected || state == .needsSignIn, !recovering, signInWindow == nil else { return }
+        cancelLoads()
+        log.info("Renewing session")
+        recovering = true
+        lastRecoveryAttempt = Date()
+        autofill = SSOKeychain.read().flatMap { $0.password == rejectedPassword ? nil : $0 }
+        autofillPasswordSent = false
+        log.info("Renewing with saved SSO password: \(self.autofill != nil)")
+        webView.load(URLRequest(url: Self.home))
+        schedule(&recoverWork, after: 90) { [weak self] in
+            guard let self, recovering else { return }
             markExpired()
         }
     }
 
+    private func completeRecovery() {
+        log.info("Session renewed")
+        cancelRecovery()
+        state = .connected
+        status = nil
+        loadedMonths = []
+        onChange?()
+    }
+
+    private func cancelRecovery() {
+        recovering = false
+        recoverWork?.cancel()
+        autofill = nil
+    }
+
+    // MARK: - SSO password
+
+    /// Fills the Microsoft sign-in pages with the saved SSO credentials: account picker, user name,
+    /// password (once per renewal) and "Stay signed in?". Shows the sign-in window if MFA is asked for.
+    private func fillSignIn() {
+        guard let credentials = autofill else { return }
+        let arguments: [String: Any] = ["account": credentials.account, "password": credentials.password,
+                                        "allowPassword": !autofillPasswordSent]
+        webView.callAsyncJavaScript(Self.fillScript, arguments: arguments, in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, recovering, case .success(let value) = result, let outcome = value as? String else { return }
+            log.info("Sign-in fill: \(outcome, privacy: .public)")
+            switch outcome {
+            case "rejected":
+                rejectedPassword = credentials.password
+                markExpired()
+                status = "The saved SSO password was rejected. Sign in to save the new one."
+            case "mfa":
+                cancelRecovery()
+                status = "Approve the sign-in to Outlook."
+                presentSignInWindow()
+            default:
+                break
+            }
+        }
+    }
+
+    /// Listens for the password the user submits in the sign-in window.
+    private func captureEnteredLogin() {
+        webView.callAsyncJavaScript(Self.captureLoginScript, arguments: [:], in: nil, in: .defaultClient)
+    }
+
+    private static let fillScript = """
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const find = selector => document.querySelector(selector);
+    const visible = element => !!element && element.offsetParent !== null;
+    const submit = () => find('#idSIButton9') || find('input[type=submit]') || find('button[type=submit]');
+    const setValue = (input, value) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    let tileClicked = false, accountSent = false, passwordSent = false;
+    for (let i = 0; i < 40; i++) {
+      if (location.host !== 'login.microsoftonline.com') return 'left';
+      const text = document.body ? document.body.innerText : '';
+      const passwordField = find('input[name="passwd"]');
+      const accountField = find('input[name="loginfmt"]');
+      const tile = [...document.querySelectorAll('[data-test-id]')]
+        .find(element => element.getAttribute('data-test-id').toLowerCase() === account.toLowerCase());
+      if (visible(find('#passwordError')) && (passwordSent || !allowPassword)) return 'rejected';
+      if (visible(find('#idRichContext_DisplaySign')) || /approve sign.?in request|enter code|verify your identity/i.test(text)) return 'mfa';
+      if ((find('#KmsiCheckboxField') || /stay signed in\\?/i.test(text)) && visible(submit())) {
+        submit().click();
+        return 'staySignedIn';
+      }
+      if (visible(passwordField)) {
+        if (allowPassword && !passwordSent) {
+          setValue(passwordField, password);
+          passwordSent = true;
+          window.webkit.messageHandlers.calTrayLogin.postMessage({ passwordSent: true });
+          await sleep(300);
+          submit().click();
+        }
+      } else if (visible(accountField) && !accountSent) {
+        setValue(accountField, account);
+        accountSent = true;
+        await sleep(300);
+        submit().click();
+      } else if (visible(tile) && !tileClicked) {
+        tile.click();
+        tileClicked = true;
+      }
+      await sleep(1000);
+    }
+    return 'timeout';
+    """
+
+    private static let captureLoginScript = """
+    if (window.__calTrayCapture) return;
+    window.__calTrayCapture = true;
+    const capture = () => {
+      const field = document.querySelector('input[name="passwd"]');
+      if (!field || !field.value) return;
+      const name = document.querySelector('#displayName');
+      const email = document.querySelector('input[name="loginfmt"]');
+      const account = ((name && name.textContent) || (email && email.value) || '').trim();
+      window.webkit.messageHandlers.calTrayLogin.postMessage({ account: account, password: field.value });
+    };
+    document.addEventListener('click', capture, true);
+    document.addEventListener('keydown', event => { if (event.key === 'Enter') capture(); }, true);
+    document.addEventListener('submit', capture, true);
+    """
+
     private func markExpired() {
-        guard state == .connected else { return }
+        cancelRecovery()
+        guard state == .connected || state == .needsSignIn else { return }
+        log.info("Sign-in expired")
         cancelLoads()
         state = .needsSignIn
         status = "Your Outlook on the web sign-in has expired."
@@ -234,8 +414,13 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
     }
 
     /// Checks the session if the last successful sync is older than `age`, by reloading the months.
+    /// While the sign-in is expired, tries single sign-on again at most every `age`.
     func checkIfStale(olderThan age: TimeInterval = 5 * 60) {
-        guard state == .connected, current == nil, queue.isEmpty else { return }
+        if state == .needsSignIn, Date().timeIntervalSince(lastRecoveryAttempt) > age {
+            recoverSession()
+            return
+        }
+        guard state == .connected, !recovering, current == nil, queue.isEmpty else { return }
         if lastSync.map({ Date().timeIntervalSince($0) > age }) ?? true { refresh() }
     }
 
@@ -243,8 +428,18 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any] else { return }
+        if message.name == "calTrayLogin" {
+            if body["passwordSent"] as? Bool == true, recovering {
+                log.info("Saved SSO password submitted")
+                autofillPasswordSent = true
+            } else if state == .signingIn, let password = body["password"] as? String, !password.isEmpty,
+                      let account = (body["account"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? SSOKeychain.account() {
+                enteredLogin = SSOKeychain.Credentials(account: account, password: password)
+            }
+            return
+        }
         if body["sessionExpired"] as? Bool == true {
-            markExpired()
+            if state == .connected { recoverSession() }
             return
         }
         guard let url = body["url"] as? String, let text = body["body"] as? String else { return }
