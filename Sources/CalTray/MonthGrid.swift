@@ -47,8 +47,8 @@ struct MonthGrid: View {
                 && Calendar.current.isDate(Date(), equalTo: store.displayedMonth, toGranularity: .month)
             if !onToday {
                 Button("Today") { store.goToToday() }
-                    .buttonStyle(.borderless)
-                    .font(.caption.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
             }
             Button { store.moveMonth(by: -1) } label: { Image(systemName: "chevron.left") }
                 .buttonStyle(.borderless)
