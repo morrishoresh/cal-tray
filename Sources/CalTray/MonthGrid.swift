@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Mini month calendar: today in red, the selected day highlighted, coloured dots for each calendar with events.
+/// Mini month calendar: today in red, the selected day filled, weekends dimmed, coloured dots for each calendar with
+/// events.
 struct MonthGrid: View {
     @ObservedObject var store: CalendarStore
     let onOpenCalendar: () -> Void
@@ -70,6 +71,10 @@ struct MonthGrid: View {
     }
 }
 
+private final class DayHover: ObservableObject {
+    @Published var hovering = false
+}
+
 private struct DayCell: View {
     let day: Date
     let inMonth: Bool
@@ -77,16 +82,26 @@ private struct DayCell: View {
     let dots: [Color]
     /// List colour of the first reminder due that day; nil when there is none.
     let reminderColor: Color?
+    @StateObject private var hover = DayHover()
 
     var body: some View {
-        let isToday = Calendar.current.isDateInToday(day)
+        let calendar = Calendar.current
+        let isToday = calendar.isDateInToday(day)
+        // Selected: filled, red on today and the accent colour on other days. Today, when another day is
+        // selected: red on a faint red circle.
+        let fill: Color = isSelected ? (isToday ? .red : .accentColor)
+            : isToday ? Color.red.opacity(0.18)
+            : hover.hovering ? Color.primary.opacity(0.08) : .clear
+        let text: Color = isSelected ? .white
+            : isToday ? .red
+            : !inMonth ? Color.secondary.opacity(0.5)
+            : calendar.isDateInWeekend(day) ? .secondary : .primary
         VStack(spacing: 2) {
-            Text("\(Calendar.current.component(.day, from: day))")
+            Text("\(calendar.component(.day, from: day))")
                 .font(.system(size: 12, weight: isToday || isSelected ? .bold : .regular).monospacedDigit())
-                .foregroundStyle(isToday ? Color.white : inMonth ? Color.primary : Color.secondary.opacity(0.6))
+                .foregroundStyle(text)
                 .frame(width: 24, height: 24)
-                .background(Circle().fill(isToday ? Color.red : isSelected ? Color.accentColor.opacity(0.25) : .clear))
-                .overlay(Circle().strokeBorder(isSelected && isToday ? Color.accentColor : .clear, lineWidth: 2))
+                .background(Circle().fill(fill))
             HStack(spacing: 2) {
                 ForEach(dots.prefix(reminderColor == nil ? 4 : 3).indices, id: \.self) { index in
                     Circle().fill(dots[index]).frame(width: 4, height: 4)
@@ -101,5 +116,6 @@ private struct DayCell: View {
         .frame(maxWidth: .infinity)
         .frame(height: 32)
         .contentShape(Rectangle())
+        .onHover { hover.hovering = $0 }
     }
 }

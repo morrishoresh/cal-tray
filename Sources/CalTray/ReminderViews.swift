@@ -6,6 +6,8 @@ struct ReminderRow: View {
     @ObservedObject var store: CalendarStore
     let now: Date
     var compact = false
+    /// Extra leading space, so the checkbox lines up with the colour bars of event rows in the list.
+    var indent: CGFloat = 0
 
     var body: some View {
         let done = store.completedReminderIDs.contains(item.id)
@@ -59,7 +61,7 @@ struct ReminderRow: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.leading, compact ? 20 : 14)
+        .padding(.leading, (compact ? 20 : 14) + indent)
         .padding(.trailing, 14)
         .padding(.vertical, compact ? 2 : 4)
         .contentShape(Rectangle())
@@ -130,8 +132,11 @@ struct RemindersList: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(section.title == "Overdue" ? Color.red : Color.primary)
                                 Text("\(section.items.count)")
-                                    .font(.caption.weight(.semibold))
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.primary.opacity(0.08)))
                                 Spacer()
                             }
                             .padding(.horizontal, 14)

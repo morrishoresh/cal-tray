@@ -71,7 +71,7 @@ struct AgendaView: View {
                                      onJoin: { url in NSWorkspace.shared.open(url); onClose() })
                         }
                         ForEach(store.reminders(on: day.id)) { item in
-                            ReminderRow(item: item, store: store, now: state.now)
+                            ReminderRow(item: item, store: store, now: state.now, indent: EventRow.timeWidth + 10)
                         }
                     } header: {
                         dayHeader(day.id)
@@ -204,6 +204,9 @@ struct AgendaView: View {
 }
 
 private struct EventRow: View {
+    /// Width of the start and end times on the left.
+    static let timeWidth: CGFloat = 46
+
     let event: AgendaEvent
     let day: Date
     let now: Date
@@ -215,6 +218,8 @@ private struct EventRow: View {
         let ongoing = event.isOngoing(at: now) && !event.isAllDay
         let ended = event.hasEnded(at: now)
         HStack(alignment: .top, spacing: 10) {
+            times
+                .frame(width: Self.timeWidth, alignment: .trailing)
             RoundedRectangle(cornerRadius: 2)
                 .fill(event.color)
                 .frame(width: 4)
@@ -268,23 +273,34 @@ private struct EventRow: View {
         }
     }
 
-    private var subtitle: String {
+    /// Start over end on the left; "…" for a start or end on another day; "all-day" for all-day events.
+    private var times: some View {
         let calendar = Calendar.current
-        let time: String
-        if event.isAllDay {
-            time = "All day"
-        } else {
-            let startsToday = calendar.isDate(event.start, inSameDayAs: day)
-            let endsToday = calendar.isDate(event.end.addingTimeInterval(-1), inSameDayAs: day)
-            let start = startsToday ? event.start.formatted(date: .omitted, time: .shortened) : "…"
-            let end = endsToday ? event.end.formatted(date: .omitted, time: .shortened) : "…"
-            var text = "\(start) – \(end)"
-            if event.isOngoing(at: now) { text += " · \(CalendarStore.duration(event.end.timeIntervalSince(now))) left" }
-            time = text
+        return VStack(alignment: .trailing, spacing: 1) {
+            if event.isAllDay {
+                Text("all-day")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            } else {
+                let startsToday = calendar.isDate(event.start, inSameDayAs: day)
+                let endsToday = calendar.isDate(event.end.addingTimeInterval(-1), inSameDayAs: day)
+                Text(startsToday ? event.start.formatted(date: .omitted, time: .shortened) : "…")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                Text(endsToday ? event.end.formatted(date: .omitted, time: .shortened) : "…")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .padding(.top, 2)
+    }
+
+    private var subtitle: String {
         let source = event.accountTitle.isEmpty || event.accountTitle == event.calendarTitle
             ? event.calendarTitle : "\(event.calendarTitle) · \(event.accountTitle)"
-        return "\(time) · \(source)"
+        guard event.isOngoing(at: now), !event.isAllDay else { return source }
+        return "\(CalendarStore.duration(event.end.timeIntervalSince(now))) left · \(source)"
     }
 }
 

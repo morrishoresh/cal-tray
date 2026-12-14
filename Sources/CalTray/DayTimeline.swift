@@ -39,8 +39,11 @@ struct DayTimeline: View {
             Spacer()
             if !timed.isEmpty {
                 Text(timed.count == 1 ? "1 event" : "\(timed.count) events")
-                    .font(.caption)
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
             }
             Button { store.moveDay(by: -1) } label: { Image(systemName: "chevron.left") }
                 .buttonStyle(.borderless)
@@ -145,9 +148,17 @@ struct DayTimeline: View {
                         .foregroundStyle(.secondary)
                         .frame(width: labelWidth - 6, alignment: .trailing)
                         .offset(y: -6)
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(height: 1)
+                    // The hour line, and a fainter one at the half hour.
+                    VStack(spacing: 0) {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.08))
+                            .frame(height: 1)
+                        Spacer().frame(height: hourHeight / 2 - 1)
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.035))
+                            .frame(height: 1)
+                        Spacer(minLength: 0)
+                    }
                 }
                 .frame(height: hourHeight, alignment: .top)
                 .id(hour)
@@ -250,17 +261,19 @@ private struct EventBlock: View {
     var body: some View {
         let ended = event.hasEnded(at: now)
         let ongoing = event.isOngoing(at: now)
+        let fill = ended ? 0.12 : hover.hovering ? 0.38 : 0.26
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 5)
-                .fill(event.color.opacity(ended ? 0.12 : hover.hovering ? 0.38 : 0.26))
+            // Lit from the top, with a hairline edge in the event's colour; ongoing events get a full-strength edge.
+            RoundedRectangle(cornerRadius: 6)
+                .fill(LinearGradient(colors: [event.color.opacity(fill + 0.06), event.color.opacity(fill - 0.04)],
+                                     startPoint: .top, endPoint: .bottom))
             HStack(spacing: 0) {
                 Rectangle().fill(event.color).frame(width: 3)
                 Spacer(minLength: 0)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            if ongoing {
-                RoundedRectangle(cornerRadius: 5).strokeBorder(event.color, lineWidth: 1.5)
-            }
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(event.color.opacity(ongoing ? 1 : 0.3), lineWidth: ongoing ? 1.5 : 0.5)
             HStack(alignment: .top, spacing: 2) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(event.title)
