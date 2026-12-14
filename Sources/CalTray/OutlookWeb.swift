@@ -7,7 +7,7 @@ private let log = Logger(subsystem: "com.morrishoresh.CalTray", category: "Outlo
 
 /// Outlook calendar read from Outlook on the web in CalTray's own web view, signed in by the user
 /// (password and MFA) in a CalTray window. The password entered there is saved in the Keychain item named in
-/// settings (SSOKeychain); when the session expires, CalTray signs in again with it in the background. In the background the web view opens the month views CalTray
+/// settings (SSOKeychain) and filled into the sign-in window's fields at the next sign-in; when the session expires, CalTray signs in again with it in the background. In the background the web view opens the month views CalTray
 /// needs; a script injected into the page captures the calendar responses Outlook on the web loads for them.
 /// Unofficial: depends on Outlook on the web's internal response format.
 final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandler, NSWindowDelegate {
@@ -47,6 +47,8 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
     private var rejectedPassword: String?
     /// User name and password entered in the sign-in window, saved once the sign-in completes.
     private var enteredLogin: SSOKeychain.Credentials?
+    /// Saved SSO credentials filled into the sign-in window's fields; the user submits them.
+    private var prefill: SSOKeychain.Credentials?
     private var timer: Timer?
     private let captureDirectory: URL
     private var captureCount = 0
@@ -113,6 +115,7 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
         cancelRecovery()
         status = nil
         presentSignInWindow()
+        prefill = SSOKeychain.read()
         webView.load(URLRequest(url: Self.home))
     }
 
@@ -148,6 +151,7 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
     }
 
     private func closeSignInWindow() {
+        prefill = nil
         guard let window = signInWindow else { return }
         signInWindow = nil
         window.delegate = nil
@@ -158,6 +162,7 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
     func windowWillClose(_ notification: Notification) {
         guard state == .signingIn else { return }
         signInWindow = nil
+        prefill = nil
         hiddenWindow.contentView = webView
         state = UserDefaults.standard.bool(forKey: Self.enabledKey) ? .needsSignIn : .disconnected
     }
@@ -258,7 +263,12 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
             return
         }
         if url?.host?.lowercased() == "login.microsoftonline.com", url?.scheme == "https" {
-            if state == .signingIn { captureEnteredLogin() } else if recovering { fillSignIn() }
+            if state == .signingIn {
+                captureEnteredLogin()
+                prefillSignIn()
+            } else if recovering {
+                fillSignIn()
+            }
         }
         guard state == .connected, !recovering, url?.absoluteString != "about:blank" else { return }
         // Not on Outlook: single sign-on may still redirect back; if not, try to renew the session.
@@ -384,6 +394,45 @@ final class OutlookWeb: NSObject, ObservableObject, WKNavigationDelegate, WKScri
       await sleep(1000);
     }
     return 'timeout';
+    """
+
+    /// Fills the user name and password fields of the sign-in window with the saved SSO credentials,
+    /// without submitting them. The password is not filled for another account or once Microsoft rejected it.
+    private func prefillSignIn() {
+        guard let credentials = prefill else { return }
+        let password = credentials.password == rejectedPassword ? "" : credentials.password
+        webView.callAsyncJavaScript(Self.prefillScript, arguments: ["account": credentials.account, "password": password],
+                                    in: nil, in: .defaultClient)
+    }
+
+    /// Fills each field once per page, and only while it is empty, so the user can change either value.
+    private static let prefillScript = """
+    if (window.__calTrayPrefill) return;
+    window.__calTrayPrefill = true;
+    const visible = element => !!element && element.offsetParent !== null;
+    const setValue = (input, value) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    let accountFilled = false, passwordFilled = false;
+    const fill = () => {
+      const accountField = document.querySelector('input[name="loginfmt"]');
+      if (!accountFilled && visible(accountField)) {
+        accountFilled = true;
+        if (!accountField.value) setValue(accountField, account);
+      }
+      const passwordField = document.querySelector('input[name="passwd"]');
+      if (password && !passwordFilled && visible(passwordField)) {
+        const name = document.querySelector('#displayName');
+        const shown = ((name && name.textContent) || '').trim().toLowerCase();
+        if (shown && shown !== account.toLowerCase()) return;
+        passwordFilled = true;
+        if (!passwordField.value) setValue(passwordField, password);
+      }
+    };
+    fill();
+    setInterval(fill, 500);
     """
 
     private static let captureLoginScript = """
