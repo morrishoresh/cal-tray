@@ -193,7 +193,11 @@ struct AgendaView: View {
                 store.showingOutlookSettings = true
             }
             Divider()
-            Button("Quit CalTray") { NSApp.terminate(nil) }
+            Button("Quit CalTray") {
+                // Quitting while the popover is open can leave the auto-hidden Dock unable to slide in, so it closes first.
+                onClose()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { NSApp.terminate(nil) }
+            }
         } label: {
             Image(systemName: "gearshape")
         }
