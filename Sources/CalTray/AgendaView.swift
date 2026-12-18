@@ -303,8 +303,8 @@ private struct EventRow: View {
         .padding(.horizontal, 4)
         .opacity(ended ? 0.5 : 1)
         .contentShape(Rectangle())
-        .onHover { hover.hovering = $0 }
-        .onTapGesture { if !event.isOutlook { onOpen() } }
+        .onHover { hover.hovering = $0 && !event.isOutlook }
+        .onTapGesture(count: 2) { if !event.isOutlook { onOpen() } }
         .contextMenu {
             if !event.isOutlook { Button("Open in Calendar", action: onOpen) }
             if let url = event.meetingURL {

@@ -69,7 +69,7 @@ struct DayTimeline: View {
                             .padding(.vertical, 3)
                             .background(Capsule().fill(event.color.gradient))
                             .help("\(event.title) · \(event.calendarTitle)")
-                            .onTapGesture { if !event.isOutlook { onOpen(event) } }
+                            .onTapGesture(count: 2) { if !event.isOutlook { onOpen(event) } }
                     }
                 }
                 .padding(.horizontal, 14)
@@ -305,8 +305,8 @@ private struct EventBlock: View {
         }
         .opacity(ended ? 0.6 : 1)
         .contentShape(Rectangle())
-        .onHover { hover.hovering = $0 }
-        .onTapGesture { if !event.isOutlook { onOpen() } }
+        .onHover { hover.hovering = $0 && !event.isOutlook }
+        .onTapGesture(count: 2) { if !event.isOutlook { onOpen() } }
         .help("\(event.title)\n\(timeText) · \(event.calendarTitle)" + (event.location.map { "\n\($0)" } ?? ""))
         .contextMenu {
             if !event.isOutlook { Button("Open in Calendar", action: onOpen) }
