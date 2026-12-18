@@ -139,7 +139,7 @@ final class CalendarStore: ObservableObject {
     /// True from Sync Now until the macOS calendars report a change, or for at most `calendarSyncTimeout`:
     /// refreshSourcesIfNecessary() has no completion, and posts no change when nothing changed.
     @Published private(set) var isSyncingCalendars = false
-    /// When the macOS calendars last reported a change, or a Sync Now of them ended.
+    /// When the macOS calendars were first loaded, last reported a change, or a Sync Now of them ended.
     @Published private(set) var calendarsLastSync: Date?
     private var calendarSyncStart = Date.distantPast
     private var calendarSyncEnd: DispatchWorkItem?
@@ -174,6 +174,8 @@ final class CalendarStore: ObservableObject {
         request(.event) { [weak self] granted in
             guard let self else { return }
             access = granted ? .granted : .denied
+            // First load counts as a sync, so the tooltip shows the macOS calendars before any Sync Now.
+            if granted, calendarsLastSync == nil { calendarsLastSync = Date() }
             request(.reminder) { [weak self] granted in
                 guard let self else { return }
                 remindersAccess = granted ? .granted : .denied
