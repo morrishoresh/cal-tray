@@ -19,6 +19,9 @@ struct AgendaEvent: Identifiable {
     /// Outlook on the web page of an Outlook event; nil for EventKit events.
     var webLink: URL? = nil
 
+    /// Outlook events do not open on click: Outlook for Mac has no way to open a given event.
+    var isOutlook: Bool { webLink != nil }
+
     func isOngoing(at now: Date) -> Bool { start <= now && now < end }
     func hasEnded(at now: Date) -> Bool { end <= now }
 }

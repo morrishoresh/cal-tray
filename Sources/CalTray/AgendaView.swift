@@ -304,9 +304,9 @@ private struct EventRow: View {
         .opacity(ended ? 0.5 : 1)
         .contentShape(Rectangle())
         .onHover { hover.hovering = $0 }
-        .onTapGesture(perform: onOpen)
+        .onTapGesture { if !event.isOutlook { onOpen() } }
         .contextMenu {
-            Button("Open in Calendar", action: onOpen)
+            if !event.isOutlook { Button("Open in Calendar", action: onOpen) }
             if let url = event.meetingURL {
                 Button("Join Meeting") { onJoin(url) }
                 Button("Copy Meeting Link") {
