@@ -136,6 +136,16 @@ final class CalendarStore: ObservableObject {
     /// Timed events of today and later, in start order, for the menu bar title.
     private(set) var timedEvents: [AgendaEvent] = []
     var onReload: (() -> Void)?
+    /// True from Sync Now until the macOS calendars report a change, or for at most `calendarSyncTimeout`:
+    /// refreshSourcesIfNecessary() has no completion, and posts no change when nothing changed.
+    @Published private(set) var isSyncingCalendars = false
+    /// When the macOS calendars last reported a change, or a Sync Now of them ended.
+    @Published private(set) var calendarsLastSync: Date?
+    private var calendarSyncStart = Date.distantPast
+    private var calendarSyncEnd: DispatchWorkItem?
+    private static let calendarSyncTimeout: TimeInterval = 3
+    /// Shortest spin, so a fast change notification does not just flash the spinner.
+    private static let calendarSyncMinimum: TimeInterval = 0.6
 
     init() {
         let defaults = UserDefaults.standard
@@ -146,7 +156,12 @@ final class CalendarStore: ObservableObject {
         outlook.onChange = { [weak self] in self?.reload() }
         outlookWeb.onChange = { [weak self] in self?.reload() }
         NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: eventStore, queue: .main) { [weak self] _ in
-            self?.reload()
+            guard let self else { return }
+            calendarsLastSync = Date()
+            if isSyncingCalendars {
+                endCalendarSync(after: Self.calendarSyncMinimum - Date().timeIntervalSince(calendarSyncStart))
+            }
+            reload()
         }
         NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             self?.goToToday()
@@ -208,6 +223,29 @@ final class CalendarStore: ObservableObject {
 
     /// Whether there is anything to show: macOS calendars or a signed-in Outlook account.
     var hasCalendars: Bool { access == .granted || outlook.isSignedIn || outlookWeb.isConnected }
+
+    /// Refetches every source now: macOS calendar accounts, Outlook (Graph) and Outlook on the web.
+    func syncNow() {
+        if access == .granted || remindersAccess == .granted {
+            isSyncingCalendars = true
+            calendarSyncStart = Date()
+            endCalendarSync(after: Self.calendarSyncTimeout)
+            eventStore.refreshSourcesIfNecessary()
+        }
+        outlook.refresh()
+        outlookWeb.refresh()
+        reload()
+    }
+
+    private func endCalendarSync(after seconds: TimeInterval) {
+        calendarSyncEnd?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.isSyncingCalendars = false
+            self?.calendarsLastSync = Date()
+        }
+        calendarSyncEnd = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, seconds), execute: work)
+    }
 
     func reload() {
         var calendars: [EKCalendar] = []

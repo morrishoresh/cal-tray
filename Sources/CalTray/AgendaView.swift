@@ -134,6 +134,8 @@ struct AgendaView: View {
             .fixedSize()
             .disabled(!store.hasCalendars || store.showingOutlookSettings)
             Spacer()
+            SyncButton(outlook: store.outlook, web: store.outlookWeb, calendarsSyncing: store.isSyncingCalendars,
+                       calendarsLastSync: store.calendarsLastSync, action: store.syncNow)
             settingsMenu
         }
         .padding(.horizontal, 14)
@@ -204,6 +206,44 @@ struct AgendaView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+    }
+}
+
+/// Footer button that refetches all calendars; shows a spinner while any source is syncing.
+private struct SyncButton: View {
+    @ObservedObject var outlook: OutlookCalendar
+    @ObservedObject var web: OutlookWeb
+    let calendarsSyncing: Bool
+    let calendarsLastSync: Date?
+    let action: () -> Void
+
+    var body: some View {
+        let syncing = calendarsSyncing || outlook.isSyncing || web.isSyncing
+        Button(action: action) {
+            if syncing {
+                ProgressView().controlSize(.small).frame(width: 16, height: 16)
+            } else {
+                Image(systemName: "arrow.clockwise")
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(syncing)
+        .help(tooltip(syncing: syncing))
+    }
+
+    /// "Sync Now" (or "Syncing…"), then the last sync time of each connected source.
+    private func tooltip(syncing: Bool) -> String {
+        var lines = [syncing ? "Syncing…" : "Sync Now"]
+        if let date = calendarsLastSync { lines.append("macOS Calendars: \(Self.format(date))") }
+        if outlook.isSignedIn { lines.append("Outlook: \(outlook.lastSync.map(Self.format) ?? "never")") }
+        if web.isConnected { lines.append("Outlook on the web: \(web.lastSync.map(Self.format) ?? "never")") }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func format(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(date: .abbreviated, time: .shortened)
     }
 }
 
