@@ -47,6 +47,8 @@ struct AccountCalendars: Identifiable {
 
 /// An incomplete reminder from the Reminders app, or a projected later occurrence of a repeating one.
 struct ReminderItem: Identifiable {
+    /// Identifies the occurrence, not the reminder: EventKit keeps the identifier of a repeating reminder when
+    /// completing it moves its due date, and LazyVStack can keep showing the old row for an unchanged id.
     let id: String
     /// calendarItemIdentifier of the reminder in EventKit.
     let reminderID: String
@@ -69,9 +71,21 @@ struct ReminderItem: Identifiable {
             let time = calendar.dateComponents([.hour, .minute], from: due)
             date = calendar.date(bySettingHour: time.hour ?? 0, minute: time.minute ?? 0, second: 0, of: day) ?? day
         }
-        return ReminderItem(id: "\(reminderID)@\(day.timeIntervalSince1970)", reminderID: reminderID, title: title,
+        return ReminderItem(id: Self.occurrenceID(reminderID, due: day) + "/projected", reminderID: reminderID, title: title,
                             due: date, hasTime: hasTime, color: color, listTitle: listTitle, priority: priority,
                             recurrence: recurrence, isProjected: true)
+    }
+
+    static func occurrenceID(_ reminderID: String, due: Date?) -> String {
+        "\(reminderID)@\(due.map { String($0.timeIntervalSince1970) } ?? "undated")"
+    }
+
+    /// False for an occurrence of a repeating reminder due after today: ticking it would skip that occurrence.
+    func canToggle(at now: Date) -> Bool {
+        if isProjected { return false }
+        guard recurrence != nil, let due else { return true }
+        let calendar = Calendar.current
+        return calendar.startOfDay(for: due) <= calendar.startOfDay(for: now)
     }
 
     func isOverdue(at now: Date) -> Bool {
@@ -400,11 +414,12 @@ final class CalendarStore: ObservableObject {
         eventStore.fetchReminders(matching: predicate) { [weak self] found in
             let items = (found ?? []).map { reminder -> ReminderItem in
                 let components = reminder.dueDateComponents
+                let due = components.flatMap { Calendar.current.date(from: $0) }
                 return ReminderItem(
-                    id: reminder.calendarItemIdentifier,
+                    id: ReminderItem.occurrenceID(reminder.calendarItemIdentifier, due: due),
                     reminderID: reminder.calendarItemIdentifier,
                     title: reminder.title?.isEmpty == false ? reminder.title : "(No title)",
-                    due: components.flatMap { Calendar.current.date(from: $0) },
+                    due: due,
                     hasTime: components?.hour != nil,
                     color: Color(nsColor: reminder.calendar?.color ?? .systemOrange),
                     listTitle: reminder.calendar?.title ?? "",
@@ -424,7 +439,7 @@ final class CalendarStore: ObservableObject {
     /// Checks a reminder off, or back on if it was just checked off. The list refreshes shortly after,
     /// so an accidental tick can still be undone.
     func toggleReminder(_ item: ReminderItem) {
-        guard !item.isProjected,
+        guard item.canToggle(at: Date()),
               let reminder = eventStore.calendarItem(withIdentifier: item.reminderID) as? EKReminder else { return }
         let completing = !completedReminderIDs.contains(item.id)
         reminder.isCompleted = completing

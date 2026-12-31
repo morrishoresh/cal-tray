@@ -12,12 +12,13 @@ struct ReminderRow: View {
     var body: some View {
         let done = store.completedReminderIDs.contains(item.id)
         let overdue = item.isOverdue(at: now) && !done
+        let canToggle = item.canToggle(at: now)
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Button { store.toggleReminder(item) } label: {
                 ZStack {
                     Circle()
-                        .strokeBorder(item.color.opacity(item.isProjected ? 0.6 : 1),
-                                      style: StrokeStyle(lineWidth: 1.5, dash: item.isProjected ? [2, 2] : []))
+                        .strokeBorder(item.color.opacity(canToggle ? 1 : 0.6),
+                                      style: StrokeStyle(lineWidth: 1.5, dash: canToggle ? [] : [2, 2]))
                         .background(Circle().fill(done ? item.color : .clear))
                     if done {
                         Image(systemName: "checkmark")
@@ -30,8 +31,8 @@ struct ReminderRow: View {
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
             }
             .buttonStyle(.plain)
-            .disabled(item.isProjected)
-            .help(item.isProjected ? "Upcoming repeat; it can be ticked off on its day"
+            .disabled(!canToggle)
+            .help(!canToggle ? "Upcoming repeat; it can be ticked off on its day"
                   : done ? "Mark as not completed" : "Mark as completed")
 
             VStack(alignment: .leading, spacing: 1) {
@@ -66,7 +67,7 @@ struct ReminderRow: View {
         .padding(.vertical, compact ? 2 : 4)
         .contentShape(Rectangle())
         .contextMenu {
-            if !item.isProjected {
+            if canToggle {
                 Button(done ? "Mark as Not Completed" : "Mark as Completed") { store.toggleReminder(item) }
             }
             Button("Open in Reminders") { store.openInReminders(item) }
